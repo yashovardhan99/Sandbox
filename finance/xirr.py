@@ -84,7 +84,7 @@ def xirr(df: pl.Series | pl.DataFrame, guess=0.1) -> float:
         pl.col("date").cast(pl.Date()),
         pl.col("amount").cast(pl.Float64),
     )
-    return optimize.newton(lambda r: xnpv(r, df), guess)
+    return optimize.newton(lambda r: xnpv(r, df), guess, disp=False)
 
 
 if __name__ == "__main__":

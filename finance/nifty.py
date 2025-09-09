@@ -6,8 +6,9 @@ from datetime import date
 from xirr import xirr
 import sys
 import pathlib
+# import altair as alt
 
-PATH = "data/indices/*.csv"
+PATH = "data/indices/*.parquet"
 
 
 def build_sip(
@@ -63,7 +64,6 @@ def build_sip(
 
 def get_rolling_returns(
     df: pl.DataFrame,
-    start_date: date,
     end_date: date,
     period: str = "1y",
     group_by: str = "Index Name",
@@ -72,8 +72,7 @@ def get_rolling_returns(
     Calculate rolling returns for a given period and group by specified column.
     """
 
-    pl.duration()
-    return (
+    df_rolling = (
         df.set_sorted("Date")
         .group_by_dynamic(
             "Date",
@@ -85,7 +84,9 @@ def get_rolling_returns(
         )
         .agg(
             (
-                (pl.col("Close").last() / pl.col("Close").first()).pow(
+                (pl.col("Close").last() / pl.col("Close").first())
+                .cast(pl.Float64())
+                .pow(
                     (
                         1
                         / (
@@ -96,18 +97,33 @@ def get_rolling_returns(
                 )
                 - 1
             ).alias("Return"),
+            pl.col("Close").last().alias("Close"),
+            pl.col("Close").first().alias("Open"),
         )
         .filter(pl.col("_upper_boundary") <= end_date)
         .filter(pl.col("Date") == pl.col("_lower_boundary"))
-        .group_by("Index Name")
+    )
+
+    print(df_rolling.filter(pl.col("Return") < -0.50))
+
+    # alt.renderers.enable("browser")
+    # alt.data_transformers.enable("vegafusion")
+    # df_rolling.plot.line(x="Date", y="Return", color="Index Name").properties(
+    #     title=f"{period} Rolling Returns"
+    # ).show()
+
+    return (
+        df_rolling.group_by("Index Name")
         .agg(
-            pl.col("Return").min().alias(f"{period} Min Return"),
-            pl.col("Return").quantile(0.25).alias(f"{period} 25% Quantile"),
-            pl.col("Return").median().alias(f"{period} Median Return"),
-            pl.col("Return").quantile(0.75).alias(f"{period} 75% Quantile"),
-            pl.col("Return").max().alias(f"{period} Max Return"),
+            pl.col("Return").min().alias("Min Return") * 100,
+            pl.col("Return").quantile(0.25).alias("25% Quantile") * 100,
+            pl.col("Return").median().alias("Median Return") * 100,
+            pl.col("Return").quantile(0.75).alias("75% Quantile") * 100,
+            pl.col("Return").max().alias("Max Return") * 100,
+            pl.col("Return").std().alias("Std Dev") * 100,
+            pl.len().alias("Data Points"),
         )
-        .sort("Index Name")
+        .sort("Median Return", descending=True)
     )
 
 
@@ -115,33 +131,33 @@ if __name__ == "__main__":
     inv_amount = 10_000 if len(sys.argv) < 2 else float(sys.argv[1])
     step_up = 0.10 if len(sys.argv) < 3 else float(sys.argv[2])
 
-    start_date: date | None = None
-    end_date: date | None = None
-
     sip_data: list[pl.DataFrame] = []
     raw_data: list[pl.DataFrame] = []
+
+    start_date: date | None = None
+    end_date: date | None = None
 
     for path in pathlib.Path().glob(PATH):
         print(f"Processing {path}")
 
-        df = pl.read_csv(path, null_values="-").with_columns(
-            Date=pl.col("Date").str.to_date("%d %b %Y")
-        )
+        df = pl.read_parquet(path)
 
         raw_data.append(df)
 
-        start_date = (
-            df.select(pl.col("Date").min()).item() if start_date is None else start_date
-        )
-        end_date = (
-            df.select(pl.col("Date").max()).item() if end_date is None else end_date
-        )
+        df_start_date = df.select(pl.col("Date").min()).item()
+        df_end_date = df.select(pl.col("Date").max()).item()
 
         sip_data.append(
-            build_sip(df, inv_amount, step_up, start_date, end_date).with_columns(
+            build_sip(df, inv_amount, step_up, df_start_date, df_end_date).with_columns(
                 pl.col("Index Name"),
             )
         )
+
+        if start_date is None or df_start_date < start_date:
+            start_date = df_start_date
+
+        if end_date is None or df_end_date > end_date:
+            end_date = df_end_date
 
     if start_date is None or end_date is None:
         raise ValueError("No data found in the specified path.")
@@ -223,10 +239,9 @@ if __name__ == "__main__":
             pl.col("Index Name"),
             pl.col("Start Date"),
             pl.col("End Date"),
-            pl.col("Total Investment"),
-            pl.col("Total Units"),
-            pl.col("Final Value"),
-            pl.col("Absolute Gains"),
+            pl.col("Total Investment").alias("Invested"),
+            pl.col("Final Value").cast(pl.Decimal(None, 2)),
+            pl.col("Absolute Gains").cast(pl.Decimal(None, 2)),
             pl.col("CAGR"),
             pl.col("xirr").alias("XIRR"),
         )
@@ -236,15 +251,19 @@ if __name__ == "__main__":
     df_rollings = df_raw
 
     df_rolling_1y = get_rolling_returns(
-        df_rollings, start_date, end_date, period="1y", group_by="Index Name"
+        df_rollings, end_date, period="1y", group_by="Index Name"
     )
 
     df_rolling_2y = get_rolling_returns(
-        df_rollings, start_date, end_date, period="2y", group_by="Index Name"
+        df_rollings, end_date, period="2y", group_by="Index Name"
     )
 
     df_rolling_5y = get_rolling_returns(
-        df_rollings, start_date, end_date, period="5y", group_by="Index Name"
+        df_rollings, end_date, period="5y", group_by="Index Name"
+    )
+
+    df_rolling_10y = get_rolling_returns(
+        df_rollings, end_date, period="10y", group_by="Index Name"
     )
 
     with pl.Config(
@@ -257,7 +276,14 @@ if __name__ == "__main__":
         tbl_hide_dataframe_shape=True,  # Hide the shape of the DataFrame
     ):
         print("SIP Summary:")
-        print(df_sip_total)
+        print(f"Monthly Investment Amount: {inv_amount:,.2f}")
+        print(f"Annual Step Up: {step_up:.2%}")
+        print(
+            df_sip_total.with_columns(
+                pl.col("CAGR") * 100,
+                pl.col("XIRR") * 100,
+            )
+        )
 
         print("\n1 Year Rolling Returns:")
         print(df_rolling_1y)
@@ -267,3 +293,6 @@ if __name__ == "__main__":
 
         print("\n5 Year Rolling Returns:")
         print(df_rolling_5y)
+
+        print("\n10 Year Rolling Returns:")
+        print(df_rolling_10y)

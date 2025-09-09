@@ -5,7 +5,6 @@ import pathlib
 import polars as pl
 import requests
 import time
-from typing import List
 
 
 def download_file(url, directory, filename):
@@ -48,7 +47,6 @@ df = (
     )
 )
 
-queries = []
 BASE_URL = "https://portal.amfiindia.com/DownloadNAVHistoryReport_Po.aspx?tp=1&frmdt={FRMDT}&todt={TODT}"
 
 print("Downloading files")

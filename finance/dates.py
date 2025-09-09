@@ -11,7 +11,9 @@ date_range = pl.date_range(
     eager=True,
 )
 
-df2 = pl.Series("date", date_range).to_frame().filter(pl.col("date").dt.is_business_day())
+df2 = (
+    pl.Series("date", date_range).to_frame().filter(pl.col("date").dt.is_business_day())
+)
 print(df2)
 df = pl.DataFrame(
     {
